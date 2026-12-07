@@ -69,6 +69,7 @@ func NewSpeaker(cfg SpeakerConfig, logger *slog.Logger) *Speaker {
 
 // Start begins listening on the configured port.
 // If Port is -1, no TCP listener is started (used for testing without BGP).
+// The speaker runs until Stop. Canceling ctx after Start returns does not stop it.
 func (s *Speaker) Start(ctx context.Context) error {
 	if s.cfg.Port >= 0 {
 		// Dynamic-peer MD5 is fail-closed: the admin asked for MD5-verified
@@ -107,7 +108,9 @@ func (s *Speaker) Start(ctx context.Context) error {
 			return fmt.Errorf("tcp md5 on listener failed: %w", err)
 		}
 
-		ctx, s.cancel = context.WithCancel(ctx)
+		// The accept loop and the MD5 queue consumer live until Stop. They must not
+		// end with the caller's context, which can be as short as one HTTP request.
+		ctx, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
 
 		// The consumer must be attached before the accept loop runs so no
 		// connection is ever handed to the BGP FSM without its SYN having
