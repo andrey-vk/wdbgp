@@ -502,6 +502,59 @@ func TestReconnect(t *testing.T) {
 	waitForSpeakerPeerState(t, speaker, stateKey("127.0.0.1", 65001), StateEstablished, 10*time.Second)
 }
 
+// TestReconnectAfterStartContextCanceled cancels the start context right after
+// Start returns, like an HTTP request context after the handler responds. The
+// speaker must keep accepting connections, so a peer that drops can establish
+// again.
+func TestReconnectAfterStartContextCanceled(t *testing.T) {
+	port := freeTCPPort(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	speaker := NewSpeaker(SpeakerConfig{
+		ASN:       64512,
+		RouterID:  netip.MustParseAddr("192.0.2.1"),
+		Port:      port,
+		LocalAddr: netip.MustParseAddr("192.0.2.2"),
+	}, logger)
+	startCtx, cancelStart := context.WithCancel(context.Background())
+	if err := speaker.Start(startCtx); err != nil {
+		t.Fatal(err)
+	}
+	cancelStart()
+	t.Cleanup(func() { speaker.Stop() }) //nolint:gosec // test cleanup
+
+	serverPeer := PeerConfig{
+		ID: 1, Address: netip.MustParseAddr("127.0.0.1"), ASN: 65001,
+		Port: -1, // passive only
+	}
+	_ = speaker.SetPeers([]PeerConfig{serverPeer})
+
+	clientCfg := PeerConfig{
+		ID: 2, Address: netip.MustParseAddr("127.0.0.1"), Port: port,
+		ASN: 64512, Name: "test-client",
+	}
+	clientSpk := SpeakerConfig{
+		ASN: 65001, RouterID: netip.MustParseAddr("192.0.2.3"),
+	}
+
+	client := NewPeer(clientCfg, clientSpk, logger, nil)
+	go client.Run()
+	t.Cleanup(func() { client.Stop() })
+
+	waitForPeerState(t, client, StateEstablished, 10*time.Second)
+	waitForSpeakerPeerState(t, speaker, stateKey("127.0.0.1", 65001), StateEstablished, 10*time.Second)
+
+	client.Stop()
+	waitForSpeakerPeerState(t, speaker, stateKey("127.0.0.1", 65001), StateIdle, 10*time.Second)
+
+	client2 := NewPeer(clientCfg, clientSpk, logger, nil)
+	go client2.Run()
+	t.Cleanup(func() { client2.Stop() })
+
+	waitForPeerState(t, client2, StateEstablished, 10*time.Second)
+	waitForSpeakerPeerState(t, speaker, stateKey("127.0.0.1", 65001), StateEstablished, 10*time.Second)
+}
+
 // =============================================================================
 // Test 9: Loopback sessions ignore passwords
 // =============================================================================
