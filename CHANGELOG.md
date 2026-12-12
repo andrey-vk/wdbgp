@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- Feed downloads and adapter `httpGet`/`srsGet` now retry any 5xx response, not only 503/504 (and 429). A single `501 Not Implemented` that raw.githubusercontent.com occasionally returns used to fail the whole feed sync until the next interval. Non-2xx responses are classified by their numeric status instead of by substrings of the error text.
+- The BGP speaker keeps accepting incoming connections after a BGP reload from the admin UI. Before, it stopped accepting after at most one connection, and a peer that lost its session could not reconnect until wdbgp was restarted.
+- Feed downloads and adapter `httpGet`/`srsGet` retry HTTP 429 and all 5xx responses. A single `501 Not Implemented` that raw.githubusercontent.com occasionally returns used to fail the whole feed sync until the next interval. Non-2xx responses are classified by their numeric status instead of by substrings of the error text.
 - Feed download and adapter HTTP errors identify the failing endpoint by its host and path. URL credentials, query strings, and fragments are omitted from diagnostics.
 
 ## [1.1.2] — 2026-11-01
