@@ -480,7 +480,10 @@ func (s *Syncer) download(ctx context.Context, rawURL string) ([]byte, error) {
 	)
 
 	if err != nil {
-		target, _ := url.Parse(rawURL)
+		target, parseErr := url.Parse(rawURL)
+		if parseErr != nil {
+			target = nil
+		}
 		return nil, feedRequestError("feed download", target, err)
 	}
 
