@@ -97,13 +97,17 @@ jobs:
               --predicate-type "$predicate_type" \
               "$tag"
             for platform in "${platforms[@]}"; do
+              printf 'Verifying OpenVEX for %s on %s\n' "$tag" "$platform"
               docker scout attestation get \
                 --org "$DOCKERHUB_ORG" \
                 --platform "$platform" \
                 --predicate-type "$predicate_type" \
                 --predicate \
-                "$tag" | jq -e --arg product "$product" \
-                  'any(.statements[].products[]; ."@id" == $product)' > /dev/null
+                "$tag" | jq -e --arg product "$product" --arg tag "$tag" \
+                  --slurpfile expected "$vex_file" '
+                    .version == $expected[0].version and
+                    any(.statements[].products[]; ."@id" == $product or ."@id" == $tag)
+                  ' > /dev/null
             done
           done <<< "$TAGS"
         env:
