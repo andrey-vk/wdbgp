@@ -3,9 +3,25 @@ package retry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand"
+	"net/http"
+	"net/url"
 	"time"
 )
+
+// StatusError is a non-2xx HTTP response. HTTPTransientError classifies it
+// by its numeric code instead of by substrings of the error text.
+type StatusError struct {
+	Code int
+}
+
+func (e *StatusError) Error() string {
+	if status := http.StatusText(e.Code); status != "" {
+		return fmt.Sprintf("HTTP %d %s", e.Code, status)
+	}
+	return fmt.Sprintf("HTTP %d", e.Code)
+}
 
 // Config holds retry configuration.
 type Config struct {
@@ -102,7 +118,18 @@ func HTTPTransientError(err error) bool {
 		return false
 	}
 
-	// Check for network errors
+	// Any 5xx is retried: CDNs (e.g. raw.githubusercontent.com) occasionally
+	// answer 501 for a request that succeeds seconds later.
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.Code == http.StatusTooManyRequests || (statusErr.Code >= 500 && statusErr.Code < 600)
+	}
+
+	// The transport error may include a URL. Classify its cause without the URL.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
 	errStr := err.Error()
 	switch {
 	case containsAny(errStr, "timeout", "timed out", "deadline exceeded", "temporary", "try again"):

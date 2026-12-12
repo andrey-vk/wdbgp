@@ -224,32 +224,8 @@ func newAdapterRunner(
 }
 
 func (a *adapterRunner) get(rawURL string) (string, error) {
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Hostname() == "" ||
-		(parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", fmt.Errorf("adapter HTTP URL must be absolute HTTP or HTTPS")
-	}
-	if err := a.validateURL(parsed); err != nil {
-		return "", err
-	}
-
-	// Use retry with exponential backoff for HTTP requests
-	result, err := retry.DoWithResult(a.ctx, retry.HTTPConfig,
-		func() ([]byte, error) {
-			return a.doHTTPRequest(parsed)
-		},
-		retry.HTTPTransientError,
-	)
-
-	if err != nil {
-		// Check if it's a context error
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("adapter HTTP request timeout: %w", err)
-		}
-		return "", fmt.Errorf("adapter HTTP request failed: %w", err)
-	}
-
-	return string(result), nil
+	body, err := a.getBytes(rawURL)
+	return string(body), err
 }
 
 func (a *adapterRunner) getBytes(rawURL string) ([]byte, error) {
@@ -259,21 +235,20 @@ func (a *adapterRunner) getBytes(rawURL string) ([]byte, error) {
 		return nil, fmt.Errorf("adapter HTTP URL must be absolute HTTP or HTTPS")
 	}
 	if err := a.validateURL(parsed); err != nil {
-		return nil, err
+		return nil, feedRequestError("adapter HTTP request", parsed, err)
 	}
 
 	result, err := retry.DoWithResult(a.ctx, retry.HTTPConfig,
 		func() ([]byte, error) {
 			return a.doHTTPRequest(parsed)
 		},
-		retry.HTTPTransientError,
+		func(err error) bool {
+			return a.requests < a.limits.MaxRequests && retry.HTTPTransientError(err)
+		},
 	)
 
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("adapter HTTP request timeout: %w", err)
-		}
-		return nil, fmt.Errorf("adapter HTTP request failed: %w", err)
+		return nil, feedRequestError("adapter HTTP request", parsed, err)
 	}
 
 	return result, nil
@@ -294,12 +269,15 @@ func (a *adapterRunner) doHTTPRequest(parsed *url.URL) ([]byte, error) {
 	// Create a copy of the client with custom redirect handling
 	client := *a.client
 	previousRedirect := client.CheckRedirect
+	var redirectErr error
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
-			return fmt.Errorf("stopped after 10 redirects")
+			redirectErr = fmt.Errorf("stopped after 10 redirects")
+			return redirectErr
 		}
 		if err := a.validateURL(request.URL); err != nil {
-			return err
+			redirectErr = err
+			return redirectErr
 		}
 		a.requests++
 		if previousRedirect != nil {
@@ -310,6 +288,9 @@ func (a *adapterRunner) doHTTPRequest(parsed *url.URL) ([]byte, error) {
 
 	response, err := client.Do(request)
 	if err != nil {
+		if redirectErr != nil {
+			return nil, redirectErr
+		}
 		return nil, err
 	}
 	defer func() {
@@ -319,7 +300,7 @@ func (a *adapterRunner) doHTTPRequest(parsed *url.URL) ([]byte, error) {
 	}()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %s", response.Status)
+		return nil, &retry.StatusError{Code: response.StatusCode}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, int64(a.limits.MaxResponseBytes)+1))

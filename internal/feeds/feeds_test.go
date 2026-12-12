@@ -609,7 +609,8 @@ func TestSyncOneFailurePersistsErrorBeforeAttempt(t *testing.T) {
 	if _, err := db.DB.Exec("UPDATE feeds SET enabled = 0"); err != nil {
 		t.Fatal(err)
 	}
-	feedID, err := db.AddFeed(ctx, "failing", "https://example.test/feed", 1, true, 0, "", "", true)
+	feedURL := "https://sample-user:sample-pass@example.test/feed?marker=sample-query#sample-fragment"
+	feedID, err := db.AddFeed(ctx, "failing", feedURL, 1, true, 0, "", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,8 +624,8 @@ func TestSyncOneFailurePersistsErrorBeforeAttempt(t *testing.T) {
 	feed := feedList[0]
 
 	syncer := NewSyncer(db, testSettings())
-	syncer.Client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("connection refused")
+	syncer.Client = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return nil, errors.New("transport failed for " + request.URL.String())
 	})}
 
 	if _, err := syncer.SyncOne(ctx, feed); err == nil {
@@ -635,8 +636,13 @@ func TestSyncOneFailurePersistsErrorBeforeAttempt(t *testing.T) {
 		"SELECT COALESCE(last_error, '') FROM feeds WHERE id = ?", feedID).Scan(&lastError); err != nil {
 		t.Fatal(err)
 	}
-	if lastError == "" {
-		t.Fatal("last_error empty after failed SyncOne, want the failure recorded by the syncer itself")
+	if !strings.Contains(lastError, "https://example.test/feed: HTTP transport error") {
+		t.Fatalf("last_error = %q, want the safe endpoint and failure category", lastError)
+	}
+	for _, secret := range []string{"sample-user", "sample-pass", "sample-query", "sample-fragment"} {
+		if strings.Contains(lastError, secret) {
+			t.Errorf("last_error contains the URL marker %q", secret)
+		}
 	}
 	if _, ok := syncer.LastAttempt(feedID); !ok {
 		t.Fatal("LastAttempt not recorded after failed SyncOne")

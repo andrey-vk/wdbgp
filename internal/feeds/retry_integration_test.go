@@ -15,17 +15,16 @@ func TestJavaScriptAdapter_HTTPRetry(t *testing.T) {
 	callCount := 0
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		callCount++
-		if callCount < 3 {
-			// Simulate transient failure - use error message that will be recognized
-			return nil, &mockNetError{
-				timeout:   true,
-				temporary: true,
-				message:   "connection timeout",
-			}
+		status, body := http.StatusOK, `["149.154.167.99/20"]`
+		switch callCount {
+		case 1:
+			status, body = http.StatusNotImplemented, ""
+		case 2:
+			status, body = http.StatusTooManyRequests, ""
 		}
 		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`["149.154.167.99/20"]`)),
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader(body)),
 			Header:     make(http.Header),
 		}, nil
 	})}
@@ -86,6 +85,47 @@ func TestDownloadWithRetry(t *testing.T) {
 	}
 	if string(payload) != `{"test": "data"}` {
 		t.Fatalf("unexpected payload: %s", payload)
+	}
+}
+
+func TestAdapterHTTPDoesNotRetryNotFound(t *testing.T) {
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+	})}
+	api, err := newAdapterRunner(context.Background(), client, "https://example.test/503/feed", "", true, testLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.get("https://example.test/503/feed")
+	if err == nil || !strings.Contains(err.Error(), "https://example.test/503/feed: HTTP 404 Not Found") || calls != 1 {
+		t.Fatalf("got %d calls and error %v, want one call and a 404 with the endpoint", calls, err)
+	}
+}
+
+func TestAdapterHTTPRetryRespectsRequestBudget(t *testing.T) {
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": {"https://example.test/redirected"}},
+				Body:       http.NoBody,
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotImplemented, Body: http.NoBody}, nil
+	})}
+	limits := testLimits()
+	limits.MaxRequests = 2
+	api, err := newAdapterRunner(context.Background(), client, "https://example.test/feed", "", true, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.getBytes("https://example.test/feed")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 501 Not Implemented") || calls != 2 || api.requests != 2 {
+		t.Fatalf("got %d calls, %d counted requests and error %v, want two requests and a 501", calls, api.requests, err)
 	}
 }
 
