@@ -5,17 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
+	"net/url"
 	"time"
 )
 
 // StatusError is a non-2xx HTTP response. HTTPTransientError classifies it
 // by its numeric code instead of by substrings of the error text.
 type StatusError struct {
-	Code   int
-	Status string // e.g. "501 Not Implemented", as in http.Response.Status
+	Code int
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %s", e.Status) }
+func (e *StatusError) Error() string {
+	if status := http.StatusText(e.Code); status != "" {
+		return fmt.Sprintf("HTTP %d %s", e.Code, status)
+	}
+	return fmt.Sprintf("HTTP %d", e.Code)
+}
 
 // Config holds retry configuration.
 type Config struct {
@@ -116,10 +122,14 @@ func HTTPTransientError(err error) bool {
 	// answer 501 for a request that succeeds seconds later.
 	var statusErr *StatusError
 	if errors.As(err, &statusErr) {
-		return statusErr.Code == 429 || statusErr.Code >= 500
+		return statusErr.Code == http.StatusTooManyRequests || (statusErr.Code >= 500 && statusErr.Code < 600)
 	}
 
-	// Check for network errors
+	// The transport error may include a URL. Classify its cause without the URL.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
 	errStr := err.Error()
 	switch {
 	case containsAny(errStr, "timeout", "timed out", "deadline exceeded", "temporary", "try again"):

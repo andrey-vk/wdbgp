@@ -480,14 +480,38 @@ func (s *Syncer) download(ctx context.Context, rawURL string) ([]byte, error) {
 	)
 
 	if err != nil {
-		// Check if it's a context error
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("feed download timeout for %s: %w", rawURL, err)
-		}
-		return nil, fmt.Errorf("feed download failed for %s: %w", rawURL, err)
+		target, _ := url.Parse(rawURL)
+		return nil, feedRequestError("feed download", target, err)
 	}
 
 	return result, nil
+}
+
+// Feed errors are shown in the admin UI as well as being logged and stored.
+// Keep the host and path for diagnosis, and render transport failures without
+// echoing nested request URLs, for example from an HTTP redirect.
+func feedRequestError(operation string, target *url.URL, err error) error {
+	safeURL := "<invalid URL>"
+	if target != nil && target.Hostname() != "" {
+		safeURL = (&url.URL{
+			Scheme: target.Scheme, Host: target.Host, Path: target.Path, RawPath: target.RawPath,
+		}).String()
+	}
+
+	switch {
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%s canceled for %s: %w", operation, safeURL, context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%s timed out for %s: %w", operation, safeURL, context.DeadlineExceeded)
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Timeout() {
+			return fmt.Errorf("%s failed for %s: HTTP transport timed out", operation, safeURL)
+		}
+		return fmt.Errorf("%s failed for %s: HTTP transport error", operation, safeURL)
+	}
+	return fmt.Errorf("%s failed for %s: %w", operation, safeURL, err)
 }
 
 func (s *Syncer) doDownload(ctx context.Context, rawURL string) ([]byte, error) {
@@ -508,7 +532,7 @@ func (s *Syncer) doDownload(ctx context.Context, rawURL string) ([]byte, error) 
 	}()
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, &retry.StatusError{Code: response.StatusCode, Status: response.Status}
+		return nil, &retry.StatusError{Code: response.StatusCode}
 	}
 
 	return io.ReadAll(response.Body)

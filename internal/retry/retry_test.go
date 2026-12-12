@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -213,17 +214,28 @@ func TestHTTPTransientError_Detection(t *testing.T) {
 		},
 		{
 			name:     "StatusError 501 wrapped",
-			err:      fmt.Errorf("failed for https://h/x: %w", &StatusError{Code: 501, Status: "501 Not Implemented"}),
+			err:      fmt.Errorf("failed for https://h/x: %w", &StatusError{Code: 501}),
 			expected: true,
 		},
 		{
 			name:     "StatusError 429",
-			err:      &StatusError{Code: 429, Status: "429 Too Many Requests"},
+			err:      &StatusError{Code: 429},
 			expected: true,
 		},
 		{
 			name:     "StatusError 404 with retryable digits in URL",
-			err:      fmt.Errorf("failed for https://h/503/x: %w", &StatusError{Code: 404, Status: "404 Not Found"}),
+			err:      fmt.Errorf("failed for https://h/503/x: %w", &StatusError{Code: 404}),
+			expected: false,
+		},
+		{
+			name:     "status outside 5xx",
+			err:      &StatusError{Code: 600},
+			expected: false,
+		},
+		{
+			name: "transport URL with status digits",
+			err: &url.Error{Op: "Get", URL: "https://example.test/503/feed",
+				Err: errors.New("transport failed")},
 			expected: false,
 		},
 	}
