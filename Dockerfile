@@ -6,7 +6,7 @@ RUN npm ci
 COPY webgui/ ./
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine3.23 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24 AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./

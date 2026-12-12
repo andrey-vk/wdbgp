@@ -16,6 +16,8 @@ jobs:
   push_to_registry:
     name: Build and Push Docker Image
     runs-on: ubuntu-latest
+    env:
+      PLATFORMS: linux/amd64,linux/386,linux/arm64,linux/arm/v7,linux/arm/v5
     steps:
       - name: Check out the repo
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -55,7 +57,7 @@ jobs:
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf
         with:
           context: .
-          platforms: linux/amd64,linux/386,linux/arm64,linux/arm/v7,linux/arm/v5
+          platforms: ${{ env.PLATFORMS }}
           push: true
           provenance: true
           sbom: true
@@ -76,38 +78,40 @@ jobs:
           tar -xzf /tmp/scout.tar.gz -C "$HOME/.docker/cli-plugins" docker-scout
           chmod +x "$HOME/.docker/cli-plugins/docker-scout"
 
-      - name: Attach OpenVEX attestation
-        # Ships the repo's VEX exceptions (.vex/openvex.vex.json) with the
-        # image, so OpenVEX-aware scanners suppress advisories we've
-        # verified don't apply — e.g. GO-2026-5932, which flags all of
-        # golang.org/x/crypto forever while only bcrypt is linked. Must be
-        # an attestation: Scout ignores VEX files embedded in the image
-        # filesystem once provenance/SBOM attestations exist. All tags
-        # pushed above share one index digest, so attaching via the first
-        # tag covers every tag of this release.
-        #
-        # KNOWN LIMITATION: the Scout *platform* (Hub badge, dashboard)
-        # currently does not ingest attestation-based VEX for multi-arch
-        # images (long-standing upstream issue, forums.docker.com/t/143422
-        # — verified 2026-07-09: attach + readback succeed, exception never
-        # applies, with or without --org). The Hub badge is covered by an
-        # org-level dashboard exception instead; this attestation is the
-        # portable, in-repo record and takes over if Docker fixes ingestion.
+      - name: Attach and verify OpenVEX on each image tag
+        # Scout updates the OCI index of the tag it receives. Attach the
+        # statement to each tag's index and scope the product to that tag.
+        shell: bash
         run: |
-          FIRST_TAG="$(printf '%s\n' "${TAGS}" | head -n1)"
-          docker scout attestation add \
-            --org "${DOCKERHUB_ORG}" \
-            --file .vex/openvex.vex.json \
-            --predicate-type https://openvex.dev/ns/v0.2.0 \
-            "${FIRST_TAG}"
-          docker scout attestation get \
-            --predicate-type https://openvex.dev/ns/v0.2.0 \
-            "${FIRST_TAG}" > /dev/null
+          predicate_type=https://openvex.dev/ns/v0.2.0
+          vex_file="${RUNNER_TEMP}/wdbgp.openvex.json"
+          IFS=, read -ra platforms <<< "$PLATFORMS"
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            product="pkg:docker/${tag%:*}@${tag##*:}"
+            jq --arg product "$product" '.statements[].products[]."@id" = $product' \
+              .vex/openvex.vex.json > "$vex_file"
+            docker scout attestation add \
+              --org "$DOCKERHUB_ORG" \
+              --file "$vex_file" \
+              --predicate-type "$predicate_type" \
+              "$tag"
+            for platform in "${platforms[@]}"; do
+              docker scout attestation get \
+                --org "$DOCKERHUB_ORG" \
+                --platform "$platform" \
+                --predicate-type "$predicate_type" \
+                --predicate \
+                "$tag" | jq -e --arg product "$product" \
+                  'any(.statements[].products[]; ."@id" == $product)' > /dev/null
+            done
+          done <<< "$TAGS"
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
           DOCKERHUB_ORG: ${{ secrets.DOCKERHUB_USERNAME }}
 
       - name: Update Docker Hub description
+        if: github.event_name == 'release'
         uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}

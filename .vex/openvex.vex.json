@@ -2,8 +2,8 @@
   "@context": "https://openvex.dev/ns/v0.2.0",
   "@id": "https://github.com/andrey-vk/wdbgp/blob/main/.vex/openvex.vex.json",
   "author": "andr.vk@gmail.com",
-  "timestamp": "2026-09-05T00:00:00Z",
-  "version": 3,
+  "timestamp": "2026-12-13T00:00:00+03:00",
+  "version": 4,
   "statements": [
     {
       "vulnerability": {
@@ -12,7 +12,12 @@
       },
       "products": [
         {
-          "@id": "pkg:docker/wh1ted/wdbgp"
+          "@id": "pkg:docker/wh1ted/wdbgp",
+          "subcomponents": [
+            {
+              "@id": "pkg:golang/golang.org/x/crypto@0.58.0"
+            }
+          ]
         }
       ],
       "status": "not_affected",
